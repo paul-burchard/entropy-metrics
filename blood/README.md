@@ -14,7 +14,7 @@ With `blood` 0.0.23 on your `PATH` (it installs to `~/.blood/bin`), from this
 folder:
 
 ```sh
-blood run entropy_metrics.fuzzgrep.main -- 4 'suffix tree of the search string' ../cpp/SuffixTree.C
+blood run entropy_metrics.fuzzgrep.main -- 3 'A Natural Approach to Aproximate String Matching' ../README.md
 blood run entropy_metrics.selfmatch.main -- ../README.md
 printf banana | blood run entropy_metrics.selfmatch.main
 blood run entropy_metrics.randtext.main -- 7 | head
