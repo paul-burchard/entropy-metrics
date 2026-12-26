@@ -1,0 +1,110 @@
+/// Fuzzy string matching allowing both copy/paste and insertion errors.
+namespace entropy_metrics.fuzzgrep
+
+@derive(Copy)
+enum State { Other, N, R, Rn, Rnr, Lt }
+
+/// End of the paragraph that starts at `from`: just past a blank line or `<p`,
+/// or the end of the text.
+fn paragraph_end(text: [u8], from: u64) -> u64 {
+    let state = State.Other
+    let i = from
+    while i < text.len() {
+        let c = text[i]
+        i += 1
+        if c == '\n' {
+            match state {
+                .N | .Rn | .Rnr => return i,
+                .R => state = .Rn,
+                _ => state = .N,
+            }
+        } else if c == '\r' {
+            match state {
+                .R | .Rnr => return i,
+                .Rn => state = .Rnr,
+                _ => state = .R,
+            }
+        } else if c == '<' {
+            state = .Lt
+        } else {
+            if (c == 'P' || c == 'p') && state is .Lt { return i }
+            state = .Other
+        }
+    }
+    i
+}
+
+/// The error limit: a count, or below 1 a fraction of the query's length.
+fn max_errors(arg: str, query_len: u64) -> u64 {
+    let x = std.f64.to_f32(entropy_metrics.atof(arg))
+    if x < 0.0 { x = -x }
+    if x < 1.0 { x = std.f32.floor(x * query_len.to_f32()) }
+    x.to_u64()
+}
+
+/// Print the best match in each paragraph. False if an exact search fails.
+fn grep(mut t: entropy_metrics.Tree, limit: u64, name: str, text: [u8]) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let from: u64 = 0
+    while from < text.len() {
+        let end = paragraph_end(text, from)
+        let par = text[from..end]
+        if entropy_metrics.best_match(mut t, par, limit) is .Some(m) {
+            if m.ub > m.lb {
+                let out = std.bytes.Bytes.new()
+                out.push_str("\"")
+                out.push_bytes(par[m.lb..m.ub])
+                out.push_str("\", ${m.errors} errors (byte ${from + m.lb + 1}..${from + m.ub} of $name)\n")
+                std.sys.Stdio.write_out(out.view_of())?
+            }
+        } else if limit == 0 {
+            // The original aborts here too.
+            std.sys.Stdio.eprintln("ValueError: No perfect substring match found")
+            return false
+        }
+        from = end
+    }
+    true
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() < 2 {
+            std.sys.Stdio.eprintln("Usage: fuzzgrep <error-count-or-fraction> <search-string> [file...]")
+            return 1
+        }
+        let len = args[1].len()
+        let limit = max_errors(args[0], len)
+        let t = entropy_metrics.Tree.build(std.bytes.of_str(args[1]))
+        if len > 1 {
+            let depth = entropy_metrics.six_digits(t.depth().to_f64() / std.f64.log2(len.to_f64()))
+            std.sys.Stdio.eprintln("[search string has suffix tree of depth $depth times lg(length)]")
+        }
+        if args.len() == 2 {
+            return if grep(mut t, limit, "stdin", entropy_metrics.read_input(.None)?)? { 0 } else { 1 }
+        }
+        for f in args[2..args.len()] {
+            let text = entropy_metrics.read_input(.Some(f.clone())) catch {
+                std.sys.IoError { .. } => {
+                    std.sys.Stdio.eprintln("Could not open file $f")
+                    continue
+                }
+            }
+            if !grep(mut t, limit, entropy_metrics.short_name(f), text)? { return 1 }
+        }
+        0
+    }
+}
+
+test "paragraphs" {
+    assert paragraph_end("ab\n\ncd", 0) == 4
+    assert paragraph_end("ab\n\ncd", 4) == 6
+    assert paragraph_end("ab\r\n\r\ncd", 0) == 6
+    assert paragraph_end("ab<P>cd", 0) == 4
+}
+
+test "error limit" {
+    assert max_errors("2", 10) == 2
+    assert max_errors("-0.3", 10) == 3
+    assert max_errors("0.7", 10) == 7
+}

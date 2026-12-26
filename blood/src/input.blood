@@ -1,0 +1,70 @@
+/// Command-line input shared by the programs.
+namespace entropy_metrics
+
+/// The file's bytes, or all of stdin for `.None`.
+pub fn read_input(path: Option<str>) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if path is .Some(p) { return std.sys.Fs.read(p)? }
+    std.bytes.Bytes.into_vec(std.sys.Stdio.read_all_bytes(std.u64.MAX)?)
+}
+
+/// The last part of a path, as the output names it.
+pub fn short_name(path: str) -> str {
+    let parts = path.split("/")
+    parts[parts.len() - 1].clone()
+}
+
+/// The number at the start of `s`, as C's `atof` reads it; 0 if there is none.
+/// Does not read exponents.
+pub fn atof(s: str) -> f64 {
+    let t = s.trim()
+    let end: u64 = 0
+    let dots: u64 = 0
+    let digits: u64 = 0
+    while end < t.len() {
+        let c = t.byte(end)
+        if c == '.' && dots == 0 { dots = 1 } else if c >= '0' && c <= '9' { digits += 1 } else if end > 0 || (c != '-' && c != '+') { break }
+        end += 1
+    }
+    if digits == 0 { return 0.0 }
+    let neg = t.starts_with("-")
+    let from: u64 = if neg || t.starts_with("+") { 1 } else { 0 }
+    let v = std.num.parse_f64("0${t[from..end]}${if t[from..end].ends_with(".") { "0" } else { "" }}") ?? 0.0
+    if neg { -v } else { v }
+}
+
+/// `x` to six significant digits, as C++ streams print it. For `0.0001 <= x < 1e6`.
+pub fn six_digits(x: f64) -> str {
+    let places: u64 = 5
+    let scaled = x * 100000.0
+    while scaled < 99999.5 {
+        scaled = scaled * 10.0
+        places += 1
+    }
+    while scaled >= 999999.5 {
+        scaled = scaled / 10.0
+        places -= 1
+    }
+    let n = std.f64.floor(scaled + 0.5).to_u64()
+    while places > 0 && n % 10 == 0 {
+        n = n / 10
+        places -= 1
+    }
+    if places == 0 { return "$n" }
+    let unit: u64 = 1
+    for _ in 0..places { unit = unit * 10 }
+    let frac = "${n % unit}"
+    while frac.len() < places { frac = "0$frac" }
+    "${n / unit}.$frac"
+}
+
+test "numbers" {
+    assert atof("0.25") == 0.25
+    assert atof("-3") == -3.0
+    assert atof(".5x") == 0.5
+    assert atof("2.") == 2.0
+    assert atof("abc") == 0.0
+    assert six_digits(1.0) == "1"
+    assert six_digits(0.2890648) == "0.289065"
+    assert six_digits(12.05) == "12.05"
+    assert short_name("a/b/c.txt") == "c.txt"
+}

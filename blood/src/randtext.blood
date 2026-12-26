@@ -1,0 +1,45 @@
+/// Output random text: an endless run of `z` and newline.
+///
+/// The original draws from LEDA's `random_source`. This uses the additive
+/// feedback generator of C's `random`, so a seed repeats its own text but not
+/// LEDA's.
+namespace entropy_metrics.randtext
+
+struct Source { x: Vec<u64>, at: u64 }
+
+fn Source.next(mut r: Source) -> u64 {
+    let v = (r.x[r.at] + r.x[(r.at + 28) % 31]) & 0xffffffff
+    r.x[r.at] = v
+    r.at = (r.at + 1) % 31
+    v >> 1
+}
+
+fn Source.seeded(seed: u64) -> Source {
+    let x: Vec<u64> = [if seed % 2147483647 == 0 { 1 } else { seed % 2147483647 }]
+    for i in 1..31 { x.push(x[i - 1] * 16807 % 2147483647) }
+    let r = Source { x: x, at: 3 }
+    for _ in 0..310 { let _ = r.next() }
+    r
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let seed = if args.is_empty() { std.sys.Clock.now() } else { std.f64.abs(entropy_metrics.atof(args[0])).to_u64() }
+        let r = Source.seeded(seed)
+        let out = std.bytes.Bytes.with_capacity(4096)
+        loop {
+            out.clear()
+            for _ in 0..4096 { out.push_byte(if r.next() % 2 == 0 { 'z' } else { '\n' }) }
+            // Stop when the reader has gone, as in `randtext | head`.
+            if (try std.sys.Stdio.write_out(out.view_of())).is_err() { return 0 }
+        }
+    }
+}
+
+test "matches C random() for seed 1" {
+    let r = Source.seeded(1)
+    assert r.next() == 1804289383
+    assert r.next() == 846930886
+    assert r.next() == 1681692777
+}
