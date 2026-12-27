@@ -1,0 +1,272 @@
+/// Suffix tree decomposition of a query string, after SuffixTree.C.
+///
+/// Algorithm from Chang and Lawler, "Approximate String Matching and
+/// Biological Applications", Algorithmica 12(4-5), pp. 327-344.
+namespace entropy_metrics
+
+/// The null node index.
+pub const NONE: u64 = std.u64.MAX
+
+/// The root's index in `Tree.nodes`.
+pub const ROOT: u64 = 0
+
+/// How many text matches end `cut` bytes short of a node.
+@derive(Copy)
+pub struct Refcount { pub cut: u64, pub count: u64 }
+
+/// The node stands for `query[lb..ub]`, and `query[mb..ub]` is the part its
+/// trunk does not cover. `key` is the first byte of that part, 0 if it is empty.
+pub struct Node {
+    pub key: u8
+    pub lb: u64
+    pub mb: u64
+    pub ub: u64
+    pub trunk: u64
+    pub shift: u64
+    /// First branch; branches are linked through `next` in key order.
+    pub first: u64
+    pub next: u64
+    /// Full matches with no truncation, and the truncated ones by `cut`.
+    pub whole: u64
+    pub cuts: Vec<Refcount>
+    /// Text positions of the partial matches through this node.
+    pub partial: std.VecDeque<u64>
+}
+
+pub struct Tree {
+    pub query: Vec<u8>
+    pub nodes: Vec<Node>
+    /// The leaf of the suffix that starts at each query position.
+    pub leaf: Vec<u64>
+}
+
+/// `text[lb..ub]` equals `node`'s string less its last `cut` bytes.
+@derive(Copy)
+pub struct Match { pub node: u64, pub cut: u64, pub lb: u64, pub ub: u64 }
+
+pub fn Match.len(m: Match) -> u64 { m.ub - m.lb }
+
+/// Position of the walk through a text: `text[i..j]` is the node `v`, and
+/// `text[i..k]` a partial extension of it to one of its branches.
+@derive(Copy)
+pub struct Walk { pub v: u64, pub i: u64, pub j: u64, pub k: u64 }
+
+pub fn Walk.start() -> Walk { Walk { v: ROOT, i: 0, j: 0, k: 0 } }
+
+/// `text` up to its first NUL, where a C string ends.
+pub fn c_len(text: [u8]) -> u64 {
+    let n: u64 = 0
+    while n < text.len() && text[n] != 0 { n += 1 }
+    n
+}
+
+fn byte_at(s: [u8], i: u64) -> u8 { if i < s.len() { s[i] } else { 0 } }
+
+pub fn Tree.node_len(t: Tree, n: u64) -> u64 { t.nodes[n].ub - t.nodes[n].lb }
+
+fn suffix_len(t: Tree, n: u64) -> u64 {
+    if n == NONE { 0 } else { t.nodes[n].ub - t.nodes[n].mb }
+}
+
+fn branch(t: Tree, n: u64, key: u8) -> u64 {
+    let b = t.nodes[n].first
+    while b != NONE && t.nodes[b].key < key { b = t.nodes[b].next }
+    if b != NONE && t.nodes[b].key == key { b } else { NONE }
+}
+
+/// Longest exact match that starts at `w.i`. The text must not contain NUL.
+pub fn Tree.match_at(t: Tree, s: [u8], mut w: Walk) -> Match {
+    let b = branch(t, w.v, byte_at(s, w.j))
+    let len = suffix_len(t, b)
+    while w.j < w.k && b != NONE && len <= w.k - w.j {
+        w.v = b
+        w.j += len
+        b = branch(t, w.v, byte_at(s, w.j))
+        len = suffix_len(t, b)
+    }
+    if w.j == w.k && w.k < s.len() {
+        while len > 0 && w.k < s.len() && t.query[t.nodes[b].mb + (w.k - w.j)] == s[w.k] {
+            w.k += 1
+            if len == w.k - w.j {
+                w.v = b
+                w.j = w.k
+                b = branch(t, w.v, byte_at(s, w.k))
+                len = suffix_len(t, b)
+            }
+        }
+    }
+    let node = if w.j == w.k { w.v } else { b }
+    let cut = if w.j == w.k { 0 } else { len - (w.k - w.j) }
+    Match { node: node, cut: cut, lb: w.i, ub: w.i + t.node_len(node) - cut }
+}
+
+/// Move the walk to the next text position.
+pub fn Tree.advance(t: Tree, mut w: Walk) {
+    if t.nodes[w.v].trunk != NONE {
+        w.v = t.nodes[w.v].shift
+        // An empty leaf cannot be descended from; its trunk is the same string.
+        if t.nodes[w.v].trunk != NONE && suffix_len(t, w.v) == 0 { w.v = t.nodes[w.v].trunk }
+    } else {
+        w.j += 1
+        if w.j > w.k { w.k += 1 }
+    }
+    w.i += 1
+}
+
+/// Longest exact match anywhere in the text.
+pub fn Tree.best_exact(t: Tree, s: [u8]) -> Match {
+    let best = Match { node: NONE, cut: 0, lb: 0, ub: 0 }
+    let w = Walk.start()
+    while w.i < s.len() {
+        let m = t.match_at(s, mut w)
+        if m.len() > best.len() { best = m }
+        t.advance(mut w)
+    }
+    best
+}
+
+fn attach(mut t: Tree, n: u64, trunk: u64) {
+    let key = t.nodes[n].key
+    let prev = NONE
+    let b = t.nodes[trunk].first
+    while b != NONE && t.nodes[b].key < key {
+        prev = b
+        b = t.nodes[b].next
+    }
+    t.nodes[n].trunk = trunk
+    t.nodes[n].next = b
+    if prev == NONE { t.nodes[trunk].first = n } else { t.nodes[prev].next = n }
+}
+
+fn detach(mut t: Tree, n: u64) {
+    let trunk = t.nodes[n].trunk
+    let after = t.nodes[n].next
+    if t.nodes[trunk].first == n {
+        t.nodes[trunk].first = after
+        return
+    }
+    let b = t.nodes[trunk].first
+    while t.nodes[b].next != n { b = t.nodes[b].next }
+    t.nodes[b].next = after
+}
+
+fn add_node(mut t: Tree, trunk: u64, lb: u64, mb: u64, ub: u64) -> u64 {
+    let n = t.nodes.len()
+    let key = if mb < ub { t.query[mb] } else { 0 }
+    t.nodes.push(Node {
+        key: key, lb: lb, mb: mb, ub: ub, trunk: NONE, shift: NONE, first: NONE, next: NONE
+        whole: 0, cuts: [], partial: std.VecDeque.new()
+    })
+    if trunk != NONE { attach(mut t, n, trunk) }
+    n
+}
+
+/// Nodes made by the previous step, whose shifts this step fills in.
+@derive(Copy)
+struct Pending { leaf: u64, frag: u64, cut: u64 }
+
+/// Point the previous leaf and fragment at their shifts. The fragment's is the
+/// new leaf less the previous leaf's suffix, a node that exists by now.
+fn link_shifts(mut t: Tree, mut p: Pending, leaf: u64, frag: u64) {
+    t.leaf.push(leaf)
+    if p.leaf != NONE { t.nodes[p.leaf].shift = leaf }
+    if p.frag != NONE {
+        let n = leaf
+        while t.nodes[n].trunk != NONE && p.cut >= suffix_len(t, n) {
+            p.cut -= suffix_len(t, n)
+            n = t.nodes[n].trunk
+        }
+        t.nodes[p.frag].shift = n
+    }
+    p.leaf = leaf
+    p.frag = frag
+    p.cut = suffix_len(t, leaf)
+}
+
+/// Build the suffix tree of `query`, which ends at its first NUL.
+pub fn Tree.build(query: [u8]) -> Tree {
+    let q = query[0..c_len(query)].to_vec()
+    let size = q.len()
+    let t = Tree { query: q.clone(), nodes: [], leaf: [] }
+    let _ = add_node(mut t, NONE, 0, 0, 0)
+    let p = Pending { leaf: NONE, frag: NONE, cut: 0 }
+    let w = Walk.start()
+    while w.i < size {
+        let m = t.match_at(q, mut w)
+        let ins = m.node
+        if m.cut > 0 {
+            // Split the branch where the match ends.
+            let old = m.node
+            let split = t.nodes[old].ub - m.cut
+            let trunk = t.nodes[old].trunk
+            let lb = t.nodes[old].lb
+            let mb = t.nodes[old].mb
+            detach(mut t, old)
+            ins = add_node(mut t, trunk, lb, mb, split)
+            t.nodes[old].mb = split
+            t.nodes[old].key = q[split]
+            attach(mut t, old, ins)
+        }
+        let leaf = add_node(mut t, ins, m.lb, m.lb + t.node_len(ins), size)
+        link_shifts(mut t, mut p, leaf, if m.cut > 0 { ins } else { NONE })
+        t.advance(mut w)
+    }
+    let last = add_node(mut t, ROOT, size, size, size)
+    link_shifts(mut t, mut p, last, NONE)
+    t.nodes[last].shift = ROOT
+    t
+}
+
+/// What `selfmatch` prints for a node.
+@derive(Copy)
+pub struct Shape { pub len: u64, pub breadth: u64, pub depth: u64, pub branches: u64 }
+
+/// Every node's shape, branches before their trunk. Keeps its own stack, as a
+/// repetitive text gives a tree as deep as the text is long.
+pub fn Tree.shapes(t: Tree) -> Vec<Shape> {
+    let out: Vec<Shape> = []
+    let open: Vec<Shape> = [Shape { len: 0, breadth: 0, depth: 0, branches: 0 }]
+    let n = ROOT
+    let down = true
+    loop {
+        if down && t.nodes[n].first != NONE {
+            n = t.nodes[n].first
+            open.push(Shape { len: t.node_len(n), breadth: 0, depth: 0, branches: 0 })
+            continue
+        }
+        let s = open[open.len() - 1]
+        if s.breadth == 0 { s.breadth = 1 }
+        out.push(s)
+        if n == ROOT { break }
+        let _ = open.pop() ?? s
+        let up = open.len() - 1
+        open[up].breadth += s.breadth
+        open[up].depth = std.num.max(open[up].depth, s.depth + 1)
+        open[up].branches += 1
+        down = t.nodes[n].next != NONE
+        n = if down { t.nodes[n].next } else { t.nodes[n].trunk }
+        if down { open.push(Shape { len: t.node_len(n), breadth: 0, depth: 0, branches: 0 }) }
+    }
+    out
+}
+
+pub fn Tree.depth(t: Tree) -> u64 {
+    let all = t.shapes()
+    all[all.len() - 1].depth
+}
+
+test "banana" {
+    let t = Tree.build("banana")
+    let all = t.shapes()
+    assert all.len() == 11
+    let root = all[10]
+    assert root.breadth == 7 && root.depth == 3 && root.branches == 4
+    let m = t.best_exact("a bandana")
+    assert m.lb == 2 && m.ub == 5
+}
+
+test "empty query" {
+    let t = Tree.build("")
+    assert t.nodes.len() == 2
+    assert t.depth() == 1
+}

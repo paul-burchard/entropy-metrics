@@ -1,0 +1,33 @@
+/// Plot relationship between substring length and:
+///   1. subtree breadth
+///   2. subtree depth
+///   3. number of branches at node
+namespace entropy_metrics.selfmatch
+
+fn report(name: str, text: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("# $name\n# len\tbreadth\tdepth\tbranches\n")
+    for s in entropy_metrics.Tree.build(text).shapes() {
+        out.push_str("${s.len}\t${s.breadth}\t${s.depth}\t${s.branches}\n")
+    }
+    out
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let files = std.os.args()
+        if files.is_empty() {
+            std.sys.Stdio.write_out(report("stdin", entropy_metrics.read_input(.None)?).view_of())?
+        }
+        for f in files {
+            let text = entropy_metrics.read_input(.Some(f.clone())) catch {
+                std.sys.IoError { .. } => {
+                    std.sys.Stdio.eprintln("Could not open file $f")
+                    continue
+                }
+            }
+            std.sys.Stdio.write_out(report(entropy_metrics.short_name(f), text).view_of())?
+        }
+        0
+    }
+}

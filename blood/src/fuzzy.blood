@@ -1,0 +1,285 @@
+/// Best match with copy/paste and insertion errors, after MatchQueue.C and
+/// SuffixTree::checkbestfuzzy.
+///
+/// Algorithm from Paul Burchard, "Cut-Paste Metrics: A More Natural Approach to
+/// Approximate String Matching".
+namespace entropy_metrics
+
+/// `text[lb..ub]` covers the query with `errors` errors.
+@derive(Copy)
+pub struct Found { pub lb: u64, pub ub: u64, pub errors: u64 }
+
+/// The search window: `full` holds text positions whose longest match ends in
+/// the window, `partial` those whose match runs at least to its end, `pending`
+/// input not yet in it. Every match in `full` or `partial` is also counted in
+/// the tree, in its node and all of that node's trunks.
+struct Search {
+    best: Option<Found>
+    goal: u64
+    full: std.VecDeque<Match>
+    partial: std.VecDeque<Match>
+    pending: std.VecDeque<Match>
+    /// The greedy horizontal skips from the start of the window.
+    horiz: Vec<Match>
+}
+
+fn at(q: std.VecDeque<Match>, i: u64) -> Match {
+    let found = Match { node: NONE, cut: 0, lb: 0, ub: 0 }
+    assert i < q.len()
+    if q.get(i) is .Some(m) { found = Match { node: m.node, cut: m.cut, lb: m.lb, ub: m.ub } }
+    found
+}
+
+fn last(q: std.VecDeque<Match>) -> Match { at(q, q.len() - 1) }
+
+fn skip_len(m: Match) -> u64 { std.num.max(1, m.len()) }
+
+fn remove_at<T>(mut v: Vec<T>, i: u64) {
+    let gone = try v.remove(i)
+    assert gone.is_ok()
+}
+
+fn insert_at<T>(mut v: Vec<T>, i: u64, move x: T) {
+    let done = try v.insert(i, move x)
+    assert done.is_ok()
+}
+
+fn count_full(mut t: Tree, m: Match, add: bool) {
+    let n = m.node
+    let cut = m.cut
+    while t.nodes[n].trunk != NONE {
+        if cut == 0 {
+            if add { t.nodes[n].whole += 1 } else { t.nodes[n].whole -= 1 }
+        } else {
+            let i: u64 = 0
+            while i < t.nodes[n].cuts.len() && t.nodes[n].cuts[i].cut < cut { i += 1 }
+            let known = i < t.nodes[n].cuts.len() && t.nodes[n].cuts[i].cut == cut
+            if add {
+                if known { t.nodes[n].cuts[i].count += 1 } else { insert_at(mut t.nodes[n].cuts, i, Refcount { cut: cut, count: 1 }) }
+            } else {
+                t.nodes[n].cuts[i].count -= 1
+                if t.nodes[n].cuts[i].count == 0 { remove_at(mut t.nodes[n].cuts, i) }
+            }
+        }
+        n = t.nodes[n].trunk
+        cut = 0
+    }
+}
+
+fn full_push(mut t: Tree, mut s: Search, m: Match) {
+    count_full(mut t, m, true)
+    s.full.push_back(m)
+}
+
+fn full_pop(mut t: Tree, mut s: Search, front: bool) -> Match {
+    let m = if front { at(s.full, 0) } else { last(s.full) }
+    let _ = if front { s.full.pop_front() } else { s.full.pop_back() }
+    count_full(mut t, m, false)
+    m
+}
+
+fn partial_push(mut t: Tree, mut s: Search, m: Match, front: bool) {
+    let n = m.node
+    while t.nodes[n].trunk != NONE {
+        if front { t.nodes[n].partial.push_front(m.lb) } else { t.nodes[n].partial.push_back(m.lb) }
+        n = t.nodes[n].trunk
+    }
+    if front { s.partial.push_front(m) } else { s.partial.push_back(m) }
+}
+
+fn partial_pop(mut t: Tree, mut s: Search, front: bool) -> Match {
+    let m = if front { at(s.partial, 0) } else { last(s.partial) }
+    let _ = if front { s.partial.pop_front() } else { s.partial.pop_back() }
+    let n = m.node
+    while t.nodes[n].trunk != NONE {
+        let _ = if front { t.nodes[n].partial.pop_front() } else { t.nodes[n].partial.pop_back() }
+        n = t.nodes[n].trunk
+    }
+    m
+}
+
+/// Longest start of the query suffix at `leaf` that a full match contains.
+fn full_len(t: Tree, leaf: u64) -> u64 {
+    let n = leaf
+    while t.nodes[n].trunk != NONE {
+        if t.nodes[n].whole > 0 { return t.node_len(n) }
+        if t.nodes[n].cuts.len() > 0 { return t.node_len(n) - t.nodes[n].cuts[0].cut }
+        n = t.nodes[n].trunk
+    }
+    0
+}
+
+/// The same for partial matches, which the end of the window cuts off.
+fn partial_len(t: Tree, s: Search, leaf: u64) -> u64 {
+    if s.partial.is_empty() { return 0 }
+    let longest: u64 = 0
+    let ub = last(s.partial).lb + 1
+    let n = leaf
+    while t.nodes[n].trunk != NONE {
+        let len = t.node_len(n)
+        if t.nodes[n].whole > 0 { return std.num.max(longest, len) }
+        if t.nodes[n].partial.front() is .Some(lb) {
+            if ub - lb >= len { return std.num.max(longest, len) }
+            longest = std.num.max(longest, ub - lb)
+        }
+        n = t.nodes[n].trunk
+    }
+    longest
+}
+
+fn queued(s: Search, q: u64, i: u64) -> Match {
+    if q == 0 { at(s.full, i) } else if q == 1 { at(s.partial, i) } else { at(s.pending, i) }
+}
+
+/// Extend the horizontal skips over the queues, at most `goal` of them. Once
+/// the new list meets the previous one, the rest of the previous one is reused.
+fn fill_horiz(mut s: Search) {
+    let h: u64 = 0
+    let pos: u64 = 0
+    for q in 0..3 {
+        let len = if q == 0 { s.full.len() } else if q == 1 { s.partial.len() } else { s.pending.len() }
+        while pos < len && h < s.goal {
+            let m = queued(s, q, pos)
+            let hlen = s.horiz.len()
+            if h >= hlen {
+                s.horiz.push(m)
+            } else {
+                let same = s.horiz[h].lb == m.lb
+                if !same && h + 1 < hlen && s.horiz[h + 1].lb == m.lb {
+                    remove_at(mut s.horiz, h)
+                    same = true
+                }
+                if same {
+                    h = s.horiz.len() - 1
+                    m = s.horiz[h]
+                    pos = m.lb - queued(s, q, 0).lb
+                } else {
+                    s.horiz[h] = m
+                }
+            }
+            h += 1
+            pos += skip_len(m)
+        }
+        if pos < len { break }
+        pos -= len
+    }
+}
+
+/// False when the query is too long for `goal` skips: no match in the window is
+/// longer than twice its longest horizontal skip, less one.
+fn can_cover(t: Tree, s: Search) -> bool {
+    let longest: u64 = 1
+    for m in s.horiz { longest = std.num.max(longest, skip_len(m)) }
+    s.goal * (2 * longest - 1) >= t.query.len()
+}
+
+/// Fewest skips, up to `goal`, that cover the query from the window, or `.None`.
+fn probe(t: Tree, s: Search) -> Option<u64> {
+    let size = t.query.len()
+    let count: u64 = 0
+    let pos: u64 = 0
+    while count < s.goal && pos < size {
+        let leaf = t.leaf[pos]
+        pos += std.num.max(1, std.num.max(full_len(t, leaf), partial_len(t, s, leaf)))
+        count += 1
+    }
+    if pos >= size { .Some(count) } else { .None }
+}
+
+/// Work through the buffered input, up to the point where more is needed or, at
+/// `eof`, to its end. True once no better match is possible.
+fn check(mut t: Tree, mut s: Search, eof: bool) -> bool {
+    if s.goal == 0 { return false }
+    while !s.pending.is_empty() || (eof && (!s.full.is_empty() || !s.partial.is_empty())) {
+        fill_horiz(mut s)
+        let hlen = s.horiz.len()
+        if hlen == 0 { return false }
+        let tail = s.horiz[hlen - 1]
+        let end = tail.lb + skip_len(tail) - 1
+        while !s.pending.is_empty() && at(s.pending, 0).lb <= end {
+            let m = at(s.pending, 0)
+            let _ = s.pending.pop_front()
+            partial_push(mut t, mut s, m, false)
+        }
+        if !eof {
+            if hlen < s.goal { return false }
+            if !s.partial.is_empty() {
+                if last(s.partial).lb < end { return false }
+            } else if s.full.is_empty() || last(s.full).lb < end {
+                return false
+            }
+        }
+        while !s.partial.is_empty() && at(s.partial, 0).lb <= tail.lb {
+            let m = partial_pop(mut t, mut s, true)
+            full_push(mut t, mut s, m)
+        }
+        // A better match lowers the goal and narrows the window. As in the
+        // original, probe again only if the vertical skips meet the new goal.
+        let again = can_cover(t, s)
+        while again {
+            let .Some(vlen) = probe(t, s) else { break }
+            let n = s.horiz.len()
+            let errors = std.num.max(n, vlen)
+            let end_skip = s.horiz[n - 1]
+            s.best = .Some(Found { lb: s.horiz[0].lb, ub: end_skip.ub, errors: errors - 1 })
+            if n > 1 {
+                let keep = s.horiz[n - 2].lb
+                while !s.full.is_empty() && last(s.full).lb > keep {
+                    let m = full_pop(mut t, mut s, false)
+                    partial_push(mut t, mut s, m, true)
+                }
+            }
+            while !s.partial.is_empty() && last(s.partial).lb >= end_skip.lb {
+                s.pending.push_front(partial_pop(mut t, mut s, false))
+            }
+            s.horiz = s.horiz.slice(1, n)
+            s.goal = errors - 1
+            if s.goal == 0 || s.horiz.is_empty() { return true }
+            again = vlen <= s.goal
+        }
+        // Move the window on by one letter.
+        if !s.full.is_empty() {
+            let _ = full_pop(mut t, mut s, true)
+        } else if !s.partial.is_empty() {
+            let _ = partial_pop(mut t, mut s, true)
+        } else {
+            let _ = s.pending.pop_front()
+        }
+    }
+    false
+}
+
+/// The part of `text` that covers the query with fewest errors, at most
+/// `max_errors`. The text ends at its first NUL. Leaves the tree's counts as
+/// it found them.
+pub fn best_match(mut t: Tree, text: [u8], max_errors: u64) -> Option<Found> {
+    let s = text[0..c_len(text)]
+    if max_errors == 0 {
+        let m = t.best_exact(s)
+        return if m.len() >= t.query.len() { .Some(Found { lb: m.lb, ub: m.ub, errors: 0 }) } else { .None }
+    }
+    let search = Search {
+        best: .None, goal: max_errors + 1, full: std.VecDeque.new(), partial: std.VecDeque.new()
+        pending: std.VecDeque.new(), horiz: []
+    }
+    let w = Walk.start()
+    while w.i < s.len() {
+        search.pending.push_back(t.match_at(s, mut w))
+        if check(mut t, mut search, false) { break }
+        t.advance(mut w)
+    }
+    let _ = check(mut t, mut search, true)
+    while !search.full.is_empty() { let _ = full_pop(mut t, mut search, true) }
+    while !search.partial.is_empty() { let _ = partial_pop(mut t, mut search, true) }
+    search.best
+}
+
+test "exact and pasted matches" {
+    let t = Tree.build("brown fox")
+    let exact = best_match(mut t, "the brown fox", 0) ?? Found { lb: 0, ub: 0, errors: 9 }
+    assert exact.lb == 4 && exact.ub == 13
+    let pasted = best_match(mut t, "a fox brown dog", 3) ?? Found { lb: 0, ub: 0, errors: 9 }
+    assert pasted.errors > 0 && pasted.errors <= 3
+    assert best_match(mut t, "zzzz", 2).is_none()
+    for n in t.nodes { assert n.whole == 0 && n.cuts.is_empty() && n.partial.is_empty() }
+}
