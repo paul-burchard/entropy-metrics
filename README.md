@@ -5,11 +5,7 @@ The first modern implementation is now available, thanks to @eikeon, in the Bloo
 
 * [Blood](https://github.com/paul-burchard/entropy-metrics/tree/main/blood/)
 
-The original release version of the C++ code is from 1995, before the first ISO language standards existed. The language has evolved significantly since then. Welcoming contributions to upgrade the code to current language standards.
-
-The original release Python 1.x code is almost modern, except that modern Python uses Exceptions instead of strings for exception handling. The code doesn't include any print statements, so the biggest Python 1-2.x -> 3.x incompatibility is avoided. Again, welcome upgrades from the community.
-
-The original code:
+The original release version of the C++ code is from 1995, before the first ISO language standards existed. The language has evolved significantly since then. Welcoming contributions to upgrade the code to current language standards:
 
 * C++ :
   - [BiQueue.C](https://github.com/paul-burchard/entropy-metrics/tree/main/cpp/BiQueue.C)
@@ -25,6 +21,9 @@ The original code:
   - [Slice.H](https://github.com/paul-burchard/entropy-metrics/tree/main/cpp/Slice.H)
   - [SuffixTree.C](https://github.com/paul-burchard/entropy-metrics/tree/main/cpp/SuffixTree.C)
   - [SuffixTree.H](https://github.com/paul-burchard/entropy-metrics/tree/main/cpp/SuffixTree.H)
+
+The original release Python 1.x code is almost modern, except that modern Python uses Exceptions instead of strings for exception handling. The code doesn't include any print statements, so the biggest Python 1-2.x -> 3.x incompatibility is avoided. Again, welcome upgrades from the community:
+
 * Python:
   - [BiQueue.py](https://github.com/paul-burchard/entropy-metrics/tree/main/python/BiQueue.py)
   - [FuzzyMatch.py](https://github.com/paul-burchard/entropy-metrics/tree/main/python/FuzzyMatch.py)
