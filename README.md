@@ -1,7 +1,7 @@
 # entropy-metrics
 Code to accompany my paper, ["Cut-Paste Metrics: A More Natural Approach to Approximate String Matching"](https://arxiv.org/abs/2611.40130).
 
-The first modern implementation is now available, thanks to @eikeon, in the Blood language. This a new safe and efficient systems language. The code is in:
+The first modern implementation is now available, thanks to @eikeon, in the Blood language. This is a new, safe and efficient systems language. The code is in:
 
 * [Blood](https://githubusercontent.com/paul-burchard/entropy-metrics/main/blood/)
 
